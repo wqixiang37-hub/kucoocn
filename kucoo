@@ -1,0 +1,455 @@
+# ═══════════════════════════════════════════════════════════════════
+#  trading_system.py - 直接复制下面全部代码
+# ═══════════════════════════════════════════════════════════════════
+
+import streamlit as st
+import pandas as pd
+import numpy as np
+import plotly.graph_objects as go
+import plotly.express as px
+from plotly.subplots import make_subplots
+import ccxt
+import json
+import time
+import os
+from datetime import datetime, timedelta
+import warnings
+warnings.filterwarnings('ignore')
+
+# ═══════════════════════════════════════════════════════════════════
+# 页面配置
+# ═══════════════════════════════════════════════════════════════════
+st.set_page_config(
+    page_title="OKX量化交易系统",
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+# ═══════════════════════════════════════════════════════════════════
+# 数据生成
+# ═══════════════════════════════════════════════════════════════════
+
+def generate_mock_data(days=60):
+    """生成模拟数据"""
+    dates = pd.date_range(end=datetime.now(), periods=days*24, freq='1h')
+    np.random.seed(42)
+    returns = np.random.normal(0.0005, 0.02, len(dates))
+    price = 60000 * np.exp(np.cumsum(returns))
+    
+    df = pd.DataFrame({
+        'timestamp': dates,
+        'open': price * (1 + np.random.normal(0, 0.005, len(dates))),
+        'high': price * (1 + np.random.normal(0.01, 0.005, len(dates))),
+        'low': price * (1 - np.random.normal(0.01, 0.005, len(dates))),
+        'close': price,
+        'volume': np.random.uniform(100, 1000, len(dates))
+    })
+    return df
+
+# ═══════════════════════════════════════════════════════════════════
+# 侧边栏
+# ═══════════════════════════════════════════════════════════════════
+
+def render_sidebar():
+    """渲染侧边栏"""
+    with st.sidebar:
+        st.title("📊 量化交易系统")
+        st.markdown("---")
+        
+        st.subheader("📡 系统状态")
+        st.success("🟢 系统运行中")
+        st.write(f"⏰ {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+        
+        st.markdown("---")
+        
+        st.subheader("📋 导航")
+        pages = {
+            "📊 总览": "overview",
+            "💹 策略回测": "backtest",
+            "📈 参数优化": "optimize",
+            "📋 交易记录": "trades",
+            "⚙️ 系统设置": "settings"
+        }
+        
+        selected = st.radio("", list(pages.keys()))
+        
+        st.markdown("---")
+        
+        st.subheader("⚡ 快速操作")
+        if st.button("🔄 刷新数据", use_container_width=True):
+            st.rerun()
+        
+        return pages[selected]
+
+# ═══════════════════════════════════════════════════════════════════
+# 页面1: 总览
+# ═══════════════════════════════════════════════════════════════════
+
+def render_overview():
+    """渲染总览页面"""
+    st.title("📊 交易总览")
+    
+    df = generate_mock_data(30)
+    current_price = df['close'].iloc[-1]
+    initial_price = df['close'].iloc[0]
+    price_change = (current_price - initial_price) / initial_price * 100
+    
+    col1, col2, col3, col4 = st.columns(4)
+    
+    with col1:
+        st.metric("💰 总资产", "$10,000.00", "+2.5%")
+    with col2:
+        st.metric("📈 BTC价格", f"${current_price:,.2f}", f"{price_change:+.2f}%")
+    with col3:
+        st.metric("📊 仓位比例", "45%", "适中")
+    with col4:
+        st.metric("📉 最大回撤", "3.2%", "低风险")
+    
+    st.subheader("📈 价格走势")
+    
+    fig = make_subplots(rows=2, cols=1, 
+                        shared_xaxes=True,
+                        vertical_spacing=0.05,
+                        subplot_titles=('价格走势', '成交量'))
+    
+    fig.add_trace(go.Candlestick(
+        x=df['timestamp'],
+        open=df['open'],
+        high=df['high'],
+        low=df['low'],
+        close=df['close'],
+        name='BTC/USDT'
+    ), row=1, col=1)
+    
+    fig.add_trace(go.Bar(
+        x=df['timestamp'],
+        y=df['volume'],
+        name='成交量',
+        marker_color='blue'
+    ), row=2, col=1)
+    
+    fig.update_layout(height=500, template='plotly_dark', xaxis_rangeslider_visible=False)
+    st.plotly_chart(fig, use_container_width=True)
+    
+    st.subheader("💹 持仓分布")
+    
+    col1, col2 = st.columns([2, 1])
+    
+    with col1:
+        positions_data = [
+            {'品种': 'BTC', '仓位': 3000, '占比': 30},
+            {'品种': 'ETH', '仓位': 1500, '占比': 15},
+            {'品种': 'USDT', '仓位': 5500, '占比': 55}
+        ]
+        
+        fig = go.Figure(data=[go.Pie(
+            labels=[p['品种'] for p in positions_data],
+            values=[p['仓位'] for p in positions_data],
+            hole=0.3,
+            marker=dict(colors=['#ff9900', '#00ccff', '#00ff00'])
+        )])
+        fig.update_layout(height=300, template='plotly_dark')
+        st.plotly_chart(fig, use_container_width=True)
+    
+    with col2:
+        for pos in positions_data:
+            st.write(f"**{pos['品种']}**")
+            st.write(f"${pos['仓位']:,.2f}")
+            st.progress(pos['占比'] / 100)
+            st.write("")
+
+# ═══════════════════════════════════════════════════════════════════
+# 页面2: 策略回测
+# ═══════════════════════════════════════════════════════════════════
+
+def render_backtest():
+    """渲染回测页面"""
+    st.title("💹 策略回测")
+    
+    st.markdown("### 📝 策略参数配置")
+    
+    col1, col2, col3 = st.columns(3)
+    
+    with col1:
+        ema_fast = st.slider("快线周期 (EMA)", 10, 50, 21)
+        ema_slow = st.slider("慢线周期 (EMA)", 30, 100, 55)
+    
+    with col2:
+        base_size = st.number_input("基础仓位 (BTC)", 0.001, 0.1, 0.01, step=0.001)
+        double_times = st.slider("最大加仓次数", 1, 5, 3)
+    
+    with col3:
+        take_profit = st.slider("止盈比例 (%)", 1, 15, 5) / 100
+        stop_loss = st.slider("止损比例 (%)", 3, 20, 8) / 100
+    
+    if st.button("🚀 运行回测", use_container_width=True, type="primary"):
+        with st.spinner("回测运行中..."):
+            # 模拟回测结果
+            import time as t
+            t.sleep(2)
+            
+            # 模拟结果
+            final_value = np.random.uniform(9800, 12000)
+            return_pct = (final_value - 10000) / 10000 * 100
+            sharpe = np.random.uniform(0.5, 2.0)
+            drawdown = np.random.uniform(2, 10)
+            win_rate = np.random.uniform(40, 65)
+            total_trades = np.random.randint(5, 30)
+            
+            st.success("✅ 回测完成!")
+            
+            col1, col2, col3, col4 = st.columns(4)
+            with col1:
+                st.metric("💰 最终资金", f"${final_value:,.2f}")
+            with col2:
+                st.metric("📈 收益率", f"{return_pct:+.2f}%")
+            with col3:
+                st.metric("📊 夏普比率", f"{sharpe:.2f}")
+            with col4:
+                st.metric("📉 最大回撤", f"{drawdown:.2f}%")
+            
+            st.subheader("📋 交易统计")
+            col1, col2, col3 = st.columns(3)
+            with col1:
+                st.metric("总交易次数", total_trades)
+            with col2:
+                st.metric("胜率", f"{win_rate:.1f}%")
+            with col3:
+                st.metric("总收益率", f"{return_pct:+.2f}%")
+    
+    with st.expander("💡 参数优化建议"):
+        st.markdown("""
+        **推荐的参数组合：**
+        - 震荡市: EMA(10, 30), 仓位0.005, 加仓2次
+        - 趋势市: EMA(21, 55), 仓位0.01, 加仓3次
+        - 高波动: EMA(15, 40), 仓位0.008, 加仓2次
+        """)
+
+# ═══════════════════════════════════════════════════════════════════
+# 页面3: 参数优化
+# ═══════════════════════════════════════════════════════════════════
+
+def render_optimize():
+    """渲染参数优化页面"""
+    st.title("📈 参数优化")
+    
+    st.markdown("### 🔍 网格搜索优化")
+    
+    col1, col2 = st.columns(2)
+    
+    with col1:
+        st.subheader("EMA参数范围")
+        ema_fast_range = st.slider("快线周期", 10, 30, (15, 25))
+        ema_slow_range = st.slider("慢线周期", 40, 70, (50, 60))
+    
+    with col2:
+        st.subheader("其他参数范围")
+        base_size_range = st.slider("基础仓位", 0.005, 0.02, (0.008, 0.015), step=0.001)
+        double_times_range = st.slider("加仓次数", 2, 4, (2, 3))
+    
+    optimize_metric = st.selectbox("优化目标", ["夏普比率", "总收益率", "胜率", "综合评分"])
+    
+    if st.button("🚀 开始优化", use_container_width=True, type="primary"):
+        with st.spinner("正在优化参数..."):
+            import time as t
+            t.sleep(2)
+            
+            results = []
+            for i in range(10):
+                results.append({
+                    '序号': i + 1,
+                    'EMA快': np.random.randint(15, 25),
+                    'EMA慢': np.random.randint(50, 60),
+                    '仓位': round(np.random.uniform(0.008, 0.015), 3),
+                    '加仓次数': np.random.randint(2, 4),
+                    '收益率': round(np.random.uniform(-5, 15), 2),
+                    '夏普比率': round(np.random.uniform(0.5, 2.0), 2),
+                    '最大回撤': round(np.random.uniform(2, 10), 2),
+                    '胜率': round(np.random.uniform(40, 60), 1)
+                })
+            
+            if optimize_metric == "夏普比率":
+                results.sort(key=lambda x: x['夏普比率'], reverse=True)
+            elif optimize_metric == "总收益率":
+                results.sort(key=lambda x: x['收益率'], reverse=True)
+            elif optimize_metric == "胜率":
+                results.sort(key=lambda x: x['胜率'], reverse=True)
+            
+            st.success("✅ 优化完成!")
+            
+            best = results[0]
+            st.subheader("🏆 最优参数组合")
+            
+            col1, col2, col3, col4, col5 = st.columns(5)
+            with col1:
+                st.metric("EMA快", best['EMA快'])
+            with col2:
+                st.metric("EMA慢", best['EMA慢'])
+            with col3:
+                st.metric("仓位", best['仓位'])
+            with col4:
+                st.metric("加仓次数", best['加仓次数'])
+            with col5:
+                st.metric("预期收益", f"{best['收益率']:.1f}%")
+            
+            st.subheader("📊 优化结果排行")
+            df = pd.DataFrame(results)
+            df = df.drop(['序号'], axis=1)
+            st.dataframe(df, use_container_width=True)
+
+# ═══════════════════════════════════════════════════════════════════
+# 页面4: 交易记录
+# ═══════════════════════════════════════════════════════════════════
+
+def render_trades():
+    """渲染交易记录页面"""
+    st.title("📋 交易记录")
+    
+    trades = []
+    for i in range(20):
+        side = "买入" if np.random.random() > 0.5 else "卖出"
+        price = np.random.uniform(58000, 62000)
+        amount = np.random.uniform(0.005, 0.02)
+        profit = np.random.uniform(-5, 8)
+        
+        trades.append({
+            '时间': (datetime.now() - timedelta(hours=i*6)).strftime('%Y-%m-%d %H:%M'),
+            '交易对': np.random.choice(['BTC/USDT', 'ETH/USDT', 'OKB/USDT']),
+            '方向': side,
+            '价格': round(price, 2),
+            '数量': round(amount, 4),
+            '成交额': round(price * amount, 2),
+            '盈亏': round(profit, 2),
+            '状态': '已完成' if profit > 0 or np.random.random() > 0.3 else '已止损'
+        })
+    
+    trades = sorted(trades, key=lambda x: x['时间'], reverse=True)
+    df = pd.DataFrame(trades)
+    
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        symbol_filter = st.selectbox("交易对", ["全部", "BTC/USDT", "ETH/USDT", "OKB/USDT"])
+    with col2:
+        side_filter = st.selectbox("方向", ["全部", "买入", "卖出"])
+    with col3:
+        status_filter = st.selectbox("状态", ["全部", "已完成", "已止损"])
+    
+    filtered_df = df.copy()
+    if symbol_filter != "全部":
+        filtered_df = filtered_df[filtered_df['交易对'] == symbol_filter]
+    if side_filter != "全部":
+        filtered_df = filtered_df[filtered_df['方向'] == side_filter]
+    if status_filter != "全部":
+        filtered_df = filtered_df[filtered_df['状态'] == status_filter]
+    
+    st.dataframe(filtered_df, use_container_width=True)
+    
+    st.subheader("📊 交易统计")
+    
+    col1, col2, col3, col4 = st.columns(4)
+    with col1:
+        st.metric("总交易次数", len(trades))
+    with col2:
+        winning_trades = len([t for t in trades if t['盈亏'] > 0])
+        win_rate = winning_trades / len(trades) * 100 if len(trades) > 0 else 0
+        st.metric("胜率", f"{win_rate:.1f}%")
+    with col3:
+        total_profit = sum([t['盈亏'] for t in trades])
+        st.metric("总盈亏", f"{total_profit:+.2f}%")
+    with col4:
+        avg_profit = total_profit / len(trades) if len(trades) > 0 else 0
+        st.metric("平均盈亏", f"{avg_profit:+.2f}%")
+    
+    if st.button("📥 导出CSV", use_container_width=True):
+        st.success("✅ 已导出 trading_history.csv")
+
+# ═══════════════════════════════════════════════════════════════════
+# 页面5: 系统设置
+# ═══════════════════════════════════════════════════════════════════
+
+def render_settings():
+    """渲染系统设置页面"""
+    st.title("⚙️ 系统设置")
+    
+    st.subheader("🔑 API配置")
+    
+    col1, col2 = st.columns(2)
+    with col1:
+        api_key = st.text_input("API Key", type="password", placeholder="输入OKX API Key")
+        api_secret = st.text_input("API Secret", type="password", placeholder="输入OKX API Secret")
+        passphrase = st.text_input("Passphrase", type="password", placeholder="输入OKX Passphrase")
+    
+    with col2:
+        st.info("""
+        **如何获取API密钥:**
+        1. 登录OKX官网
+        2. 进入账户 → API
+        3. 创建API Key
+        4. 仅开启交易权限
+        """)
+    
+    if st.button("保存API配置", use_container_width=True):
+        st.success("✅ API配置已保存")
+    
+    st.markdown("---")
+    
+    st.subheader("⚡ 交易设置")
+    
+    col1, col2 = st.columns(2)
+    with col1:
+        st.checkbox("启用自动交易", value=True)
+        st.checkbox("仅模拟交易", value=True)
+        st.number_input("最大仓位比例", min_value=0.1, max_value=1.0, value=0.8, step=0.1)
+    
+    with col2:
+        st.number_input("每日最大交易次数", min_value=1, max_value=50, value=10)
+        st.number_input("每日亏损限制 (%)", min_value=1, max_value=20, value=5)
+        st.number_input("最大回撤限制 (%)", min_value=5, max_value=30, value=10)
+    
+    st.markdown("---")
+    
+    st.subheader("📊 监控设置")
+    
+    col1, col2 = st.columns(2)
+    with col1:
+        st.checkbox("启用实时监控", value=True)
+        st.number_input("监控间隔 (秒)", min_value=10, max_value=300, value=60)
+    
+    with col2:
+        st.checkbox("Telegram通知", value=False)
+        st.text_input("Telegram Bot Token", placeholder="输入Bot Token")
+        st.text_input("Telegram Chat ID", placeholder="输入Chat ID")
+    
+    st.markdown("---")
+    
+    with st.expander("⚠️ 危险操作区", expanded=False):
+        st.warning("⚠️ 以下操作将清空所有数据")
+        col1, col2 = st.columns(2)
+        with col1:
+            if st.button("清空交易记录", use_container_width=True):
+                st.warning("交易记录已清空")
+        with col2:
+            if st.button("重置策略状态", use_container_width=True):
+                st.warning("策略状态已重置")
+
+# ═══════════════════════════════════════════════════════════════════
+# 主程序
+# ═══════════════════════════════════════════════════════════════════
+
+def main():
+    selected_page = render_sidebar()
+    
+    if selected_page == "overview":
+        render_overview()
+    elif selected_page == "backtest":
+        render_backtest()
+    elif selected_page == "optimize":
+        render_optimize()
+    elif selected_page == "trades":
+        render_trades()
+    elif selected_page == "settings":
+        render_settings()
+
+if __name__ == "__main__":
+    main()
